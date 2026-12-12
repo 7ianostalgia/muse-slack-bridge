@@ -10,6 +10,12 @@ muse-slack-bridge.)
 It explains the Telegram runtime prerequisites and reply lifecycle, then points
 to the Slack setup. A host-specific dispatcher and verified sender are required.
 
+For Slack collaboration in a private channel, the owner can chat directly and
+approved peer bots can `@Muse`. Set `replyInThreads: false` for a shared channel
+conversation or `true` to reply under the triggering message. See the
+[native Muse setup](docs/slack-mentions.zh-CN.md) and the
+[collaboration profile](config.slack-mentions.example.yaml).
+
 **This repository is not a turnkey model agent.** You must supply the model/runtime,
 its wake hook, and secure credential injection. Starting an intake process alone
 does not produce replies. Choose Socket Mode or the VM-specific polling profile;

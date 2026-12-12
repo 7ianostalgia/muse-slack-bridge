@@ -165,12 +165,17 @@ the room is private, unshared and has exactly that membership. API failures
 stop processing; they do not relax the checks. `groups:read` and
 `groups:history` are required on the bot; no user token is used.
 
-In these rooms, natural messages are eligible without a formal mention.
-Top-level messages receive top-level replies. Existing `thread_ts` is
-preserved; before a top-level reply, the worker checks whether a thread has
-since appeared on the original message and uses it if present. The model
-cannot choose another destination. DM/channel replies use `replyInThreads` (default `true`); set it to `false`
-for top-level replies. Agent-room routing follows the rules above independently.
+Set `agentBotMentionsOnly: true` to let the owner chat directly while
+requiring an explicit Muse mention from peer bots. Set
+`agentRoomMentionsOnly: true` to require the owner to mention Muse as well.
+
+`replyInThreads: true` replies under the original message or in its
+existing thread. `replyInThreads: false` posts in the main channel and shares
+context across top-level turns in each agent room. When the setting is
+omitted, natural agent rooms keep their existing behavior: a top-level
+message receives a top-level reply unless a thread exists. Rooms requiring
+all senders to mention Muse use threads, as do ordinary DMs and channels.
+The worker chooses the destination from the queue and configuration.
 
 The packet includes `conversation_policy`. Follow it: agent conversation
 must not become new owner authorization or import private DM memory. Skip

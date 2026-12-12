@@ -1,0 +1,19 @@
+deployment: muse-slack-collaboration
+ackReaction: null
+# false posts to the channel timeline. true replies in the original thread.
+replyInThreads: false
+audiences:
+  - id: owner
+    scope: owner
+    userIds: ["U_OWNER"]
+    channelAllowlist: ["C_COLLABORATION"]
+    dmEnabled: true
+    mentionsOnlyInChannels: true
+    # The owner can chat directly. Approved peer bots must @Muse.
+    agentRoomMentionsOnly: false
+    agentBotMentionsOnly: true
+    agentChannels:
+      C_COLLABORATION: ["U_PEER_BOT"]
+    # For a peer whose Slack message events contain bot_id without user.
+    # agentBotUsers:
+    #   B_PEER_BOT: U_PEER_BOT

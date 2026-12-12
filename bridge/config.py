@@ -24,6 +24,14 @@ class Audience:
     mentions_only_in_channels: bool = True
     # Explicit private-room exceptions; agent IDs never become DM principals.
     agent_channels: dict[str, set[str]] = field(default_factory=dict)
+    agent_room_mentions_only: bool = False
+    agent_bot_users: dict[str, str] = field(default_factory=dict)
+    agent_bot_mentions_only: bool = False
+
+    def agent_room_requires_mention(self, user: str) -> bool:
+        return self.agent_room_mentions_only or (
+            self.agent_bot_mentions_only and user not in self.user_ids
+        )
 
 
 @dataclass
@@ -31,10 +39,8 @@ class BridgeConfig:
     deployment: str
     ack_reaction: str | None
     audiences: list[Audience]
-    # Owner preference (2026-10-24): replies go to the channel top level,
-    # not into threads. Deployments opt out with replyInThreads: false;
-    # the default preserves the original threaded behavior.
-    reply_in_threads: bool = True
+    # Omission keeps each room's previous reply behavior.
+    reply_in_threads: bool | None = None
 
     def audience_for_user(self, user_id: str) -> Audience | None:
         for audience in self.audiences:
@@ -71,6 +77,9 @@ def load_config(path: str | Path) -> BridgeConfig:
     if not isinstance(raw, dict):
         raise ValueError("config root must be a mapping")
     _check_no_secrets(raw)
+    reply_in_threads = raw.get("replyInThreads")
+    if "replyInThreads" in raw and not isinstance(reply_in_threads, bool):
+        raise ValueError("replyInThreads must be a boolean")
     audiences: list[Audience] = []
     for entry in raw.get("audiences", []):
         rooms = entry.get("agentChannels", {})
@@ -79,6 +88,20 @@ def load_config(path: str | Path) -> BridgeConfig:
             for users in rooms.values()
         ):
             raise ValueError("agentChannels must map channel IDs to agent ID lists")
+        mentions_only = entry.get("agentRoomMentionsOnly", False)
+        bots_mention_only = entry.get("agentBotMentionsOnly", False)
+        bot_users = entry.get("agentBotUsers", {})
+        if not isinstance(mentions_only, bool):
+            raise ValueError("agentRoomMentionsOnly must be a boolean")
+        if not isinstance(bots_mention_only, bool):
+            raise ValueError("agentBotMentionsOnly must be a boolean")
+        if not isinstance(bot_users, dict) or any(
+            not isinstance(bot_id, str) or not bot_id.startswith("B")
+            or not isinstance(user, str) or not user.startswith("U")
+            or not any(user in users for users in rooms.values())
+            for bot_id, user in bot_users.items()
+        ):
+            raise ValueError("agentBotUsers must map Slack bot IDs to configured agent user IDs")
         audience = Audience(
             id=str(entry["id"]),
             scope=str(entry["scope"]),
@@ -88,6 +111,9 @@ def load_config(path: str | Path) -> BridgeConfig:
             mentions_only_in_channels=bool(entry.get("mentionsOnlyInChannels", True)),
             agent_channels={str(c): {str(u) for u in users}
                             for c, users in rooms.items()},
+            agent_room_mentions_only=mentions_only,
+            agent_bot_users=bot_users,
+            agent_bot_mentions_only=bots_mention_only,
         )
         if audience.agent_channels and (
             audience.id != "owner" or audience.scope != "owner"
@@ -107,6 +133,6 @@ def load_config(path: str | Path) -> BridgeConfig:
         deployment=str(raw.get("deployment", "unspecified")),
         ack_reaction=raw.get("ackReaction", "eyes"),
         audiences=audiences,
-        reply_in_threads=bool(raw.get("replyInThreads", True)),
+        reply_in_threads=reply_in_threads,
     )
 

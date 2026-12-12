@@ -62,6 +62,88 @@ class AgentRoomTests(unittest.TestCase):
         self.web.post_message.assert_called_once_with('C_ROOM', '90.1', 'In this thread')
         self.web.has_thread.assert_not_called()
 
+    def test_explicit_mentions_round_trip_from_owner_and_peer(self):
+        self.audience.agent_room_mentions_only = True
+        self.audience.agent_bot_users = {'B_PEER': 'U_PEER'}
+        self.intake('EvUnaddressed')
+        self.intake('EvUnknown', user=None, bot_id='B_UNKNOWN', text='<@U_MUSE> hello')
+        self.intake('EvMismatch', user='U_SECOND', text='<@U_MUSE> hello')
+        self.intake('EvSelf', user='U_MUSE', bot_id='B_MUSE', text='<@U_MUSE> hello')
+        self.intake('EvOwner', user='U_OWNER', bot_id=None, subtype=None,
+                    text='<@U_MUSE> start')
+        self.intake('EvPeer', user=None, text='<@U_MUSE> follow up',
+                    ts='101.1', thread_ts='100.1')
+        self.intake('EvPeer', user=None, text='<@U_MUSE> follow up',
+                    ts='101.1', thread_ts='100.1')
+        self.assertEqual([row['event_id'] for row in self.store.read_queue()],
+                         ['EvOwner', 'EvPeer'])
+        for event_id, sender in [('EvOwner', 'U_OWNER'), ('EvPeer', 'U_PEER')]:
+            packet = self.worker.claim()
+            self.assertEqual(packet['event']['event_id'], event_id)
+            self.assertEqual(packet['event']['user'], sender)
+            receipt = self.worker.context(event_id, self.web)['receipt']['id']
+            self.worker.reply(event_id, sender, self.web, context_receipt=receipt)
+        self.assertEqual(self.web.post_message.call_args_list, [
+            unittest.mock.call('C_ROOM', '100.1', 'U_OWNER'),
+            unittest.mock.call('C_ROOM', '100.1', 'U_PEER'),
+        ])
+        self.web.has_thread.assert_not_called()
+
+    def test_enabling_mentions_filters_old_unaddressed_turns(self):
+        self.intake()
+        self.audience.agent_room_mentions_only = True
+        self.assertIsNone(self.worker.claim())
+
+    def test_channel_chat_accepts_owner_and_mentioned_peer_and_shares_history(self):
+        self.cfg.reply_in_threads = False
+        self.audience.agent_bot_mentions_only = True
+        self.intake('EvStatus', text='No mention')
+        self.intake('EvJoin', user='U_OWNER', bot_id=None, subtype='group_join',
+                    text='Joined')
+        self.intake('EvOwner', user='U_OWNER', bot_id=None, subtype=None, text='Pick a color')
+        self.intake('EvPeer', text='<@U_MUSE> Why that one?', ts='101.1', thread_ts='90.1')
+        self.assertEqual([row['event_id'] for row in self.store.read_queue()], ['EvOwner', 'EvPeer'])
+        self.assertEqual(self.worker.claim()['event']['event_id'], 'EvOwner')
+        self.assertIsNone(self.worker.claim())
+        context = self.worker.context('EvOwner', self.web)
+        self.assertEqual([row['event_id'] for row in context['events']], ['EvPeer'])
+        self.worker.reply('EvOwner', 'Blue', self.web, context_receipt=context['receipt']['id'])
+        peer = self.worker.claim()
+        self.assertEqual(peer['history'], [{'user': 'Pick a color', 'assistant': 'Blue',
+                                            'sender': 'U_OWNER'}])
+        receipt = self.worker.context('EvPeer', self.web)['receipt']['id']
+        self.worker.reply('EvPeer', 'It fits', self.web, context_receipt=receipt)
+        self.assertEqual(self.web.post_message.call_args_list, [
+            unittest.mock.call('C_ROOM', None, 'Blue'),
+            unittest.mock.call('C_ROOM', None, 'It fits'),
+        ])
+        self.web.has_thread.assert_not_called()
+
+    def test_thread_mode_accepts_owner_message_without_mention(self):
+        self.cfg.reply_in_threads = True
+        self.audience.agent_bot_mentions_only = True
+        self.intake(user='U_OWNER', bot_id=None, subtype=None, text='Hello')
+        self.assertEqual(self.worker.claim()['event']['reply_thread_ts'], '100.1')
+        receipt = self.worker.context('Ev1', self.web)['receipt']['id']
+        self.worker.reply('Ev1', 'Hello', self.web, context_receipt=receipt)
+        self.web.post_message.assert_called_once_with('C_ROOM', '100.1', 'Hello')
+        self.web.has_thread.assert_not_called()
+
+    def test_route_switch_preserves_completed_thread_history_and_moves_pending_reply(self):
+        self.cfg.reply_in_threads = True
+        self.audience.agent_bot_mentions_only = True
+        self.intake(text='<@U_MUSE> Old thread')
+        self.worker.claim()
+        receipt = self.worker.context('Ev1', self.web)['receipt']['id']
+        self.worker.reply('Ev1', 'Old reply', self.web, context_receipt=receipt)
+        self.intake('EvNext', user='U_OWNER', bot_id=None, subtype=None,
+                    text='Still queued', ts='101.1', thread_ts='100.1')
+        self.cfg.reply_in_threads = False
+        self.assertEqual(self.worker.claim()['history'], [])
+        receipt = self.worker.context('EvNext', self.web)['receipt']['id']
+        self.worker.reply('EvNext', 'Channel reply', self.web, context_receipt=receipt)
+        self.web.post_message.assert_called_with('C_ROOM', None, 'Channel reply')
+
     def test_thread_created_after_intake_is_used(self):
         self.intake()
         self.worker.claim()
@@ -179,6 +261,29 @@ class ApiAndConfigTests(unittest.TestCase):
                 path.write_text(bad)
                 with self.assertRaises(ValueError):
                     load_config(path)
+
+    def test_mentions_profile_loads_with_scoped_bot_mapping(self):
+        profile = Path(__file__).resolve().parents[1] / 'config.slack-mentions.example.yaml'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'config.yaml'
+            base = profile.read_text()
+            path.write_text(base + '    agentBotUsers: {B_PEER: U_PEER_BOT}\n')
+            config = load_config(path)
+            audience, = config.audiences
+            self.assertFalse(config.reply_in_threads)
+            self.assertFalse(audience.agent_room_mentions_only)
+            self.assertTrue(audience.agent_bot_mentions_only)
+            self.assertEqual(audience.agent_bot_users, {'B_PEER': 'U_PEER_BOT'})
+            path.write_text(base + '    agentBotUsers: {B_PEER: U_OWNER}\n')
+            with self.assertRaisesRegex(ValueError, 'configured agent'):
+                load_config(path)
+
+    def test_reply_mode_requires_yaml_boolean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'config.yaml'
+            path.write_text('replyInThreads: "false"\n')
+            with self.assertRaisesRegex(ValueError, 'replyInThreads must be a boolean'):
+                load_config(path)
 
 
 if __name__ == '__main__':
